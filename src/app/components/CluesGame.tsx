@@ -68,13 +68,14 @@ interface StageSpec {
   slot?: ClipSlot;
 }
 
-function stagesFor(mode: CluesMode, song: Song): StageSpec[] {
-  const hook = song.hookStartSec ?? 0;
+function stagesFor(mode: CluesMode): StageSpec[] {
   if (mode === "tres") {
     return [
       { kind: "audio", startSec: 0, durationSec: 2 },
       { kind: "lyric" },
-      { kind: "audio", startSec: hook, durationSec: 6 },
+      // "hook" usa song.hookStartSec si existe y, si no, el ~62% de la pista (como Cinco).
+      // Antes caía a startSec 0 y la pista fácil repetía la intro de la pista 1.
+      { kind: "audio", slot: "hook", durationSec: 6 },
     ];
   }
   return [
@@ -111,7 +112,7 @@ export default function CluesGame({ mode }: { mode: CluesMode }) {
   const progressSavedRef = useRef(false);
   const historyRef = useRef<HTMLDivElement>(null);
 
-  const stages = useMemo(() => stagesFor(mode, todaySong), [mode, todaySong]);
+  const stages = useMemo(() => stagesFor(mode), [mode]);
   const currentStage = stages[round.stageIndex] ?? stages[stages.length - 1];
   const cells = useMemo(
     () => buildStageCells(round.attempts, config.maxAttempts),

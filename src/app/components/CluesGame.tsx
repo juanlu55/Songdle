@@ -287,7 +287,14 @@ export default function CluesGame({ mode, archiveDate }: { mode: CluesMode; arch
 
   // Primera escucha de la sesión: registrar la partida como empezada
   const handleClipPlay = () => {
-    if (isArchive || statsUpdatedRef.current || progressSavedRef.current) return;
+    if (archiveDate) {
+      // Archivo: guardar la partida al primer play para que el calendario la marque a medias
+      if (!gameOver && round.attempts.length === 0 && !loadArchiveGame(mode, archiveDate)) {
+        saveArchiveGame(mode, archiveDate, { ...round, gameDate: archiveDate });
+      }
+      return;
+    }
+    if (statsUpdatedRef.current || progressSavedRef.current) return;
     progressSavedRef.current = true;
     void saveModeProgress(mode, {
       gameDate: getMadridDateString(),

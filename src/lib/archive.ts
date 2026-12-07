@@ -146,7 +146,8 @@ export function loadDayStatuses(mode: GameMode): Record<string, DayStatus> {
   for (const [date, game] of Object.entries(loadArchiveGames<GameLike>(mode))) {
     if (game?.gameWon) statuses[date] = "won";
     else if (game?.gameLost) statuses[date] = "lost";
-    else if ((game?.attempts?.length ?? 0) > 0) statuses[date] = "playing";
+    // Solo se guarda una partida del archivo al empezarla (play o intento): ya cuenta como a medias
+    else if (game) statuses[date] = "playing";
   }
   for (const [date, result] of Object.entries(loadResults(mode))) {
     statuses[date] = result.won ? "won" : "lost";

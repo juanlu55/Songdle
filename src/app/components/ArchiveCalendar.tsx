@@ -34,40 +34,34 @@ const STATUS_CELL: Record<DayStatus, string> = {
   none: "bg-white",
 };
 
-const STATUS_MARK: Record<DayStatus, string> = {
-  won: "✓",
-  lost: "✗",
-  playing: "•",
-  none: "",
-};
+const LEGEND: { status: DayStatus; label: string }[] = [
+  { status: "none", label: "Sin jugar" },
+  { status: "won", label: "Acertada" },
+  { status: "lost", label: "Fallada" },
+  { status: "playing", label: "A medias" },
+];
 
-interface MonthBlock {
+interface MonthKey {
   year: number;
   month: number;
-  /** null = hueco antes del día 1 */
-  days: (string | null)[];
 }
 
-/** Meses desde el inicio del archivo hasta hoy, del más reciente al más antiguo. */
-function buildMonths(start: string, today: string): MonthBlock[] {
-  const months: MonthBlock[] = [];
-  let [year, month] = today.split("-").map(Number);
-  const [startYear, startMonth] = start.split("-").map(Number);
-  while (year > startYear || (year === startYear && month >= startMonth)) {
-    const firstWeekday = (new Date(Date.UTC(year, month - 1, 1)).getUTCDay() + 6) % 7; // lunes = 0
-    const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
-    const days: (string | null)[] = Array(firstWeekday).fill(null);
-    for (let day = 1; day <= daysInMonth; day++) {
-      days.push(`${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`);
-    }
-    months.push({ year, month, days });
-    month -= 1;
-    if (month === 0) {
-      month = 12;
-      year -= 1;
-    }
+const monthOf = (date: string): MonthKey => ({
+  year: Number(date.slice(0, 4)),
+  month: Number(date.slice(5, 7)),
+});
+const monthIndex = ({ year, month }: MonthKey) => year * 12 + (month - 1);
+const monthFromIndex = (index: number): MonthKey => ({ year: Math.floor(index / 12), month: (index % 12) + 1 });
+
+/** Días del mes en una rejilla que empieza en lunes (null = hueco). */
+function monthDays({ year, month }: MonthKey): (string | null)[] {
+  const firstWeekday = (new Date(Date.UTC(year, month - 1, 1)).getUTCDay() + 6) % 7;
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const days: (string | null)[] = Array(firstWeekday).fill(null);
+  for (let day = 1; day <= daysInMonth; day++) {
+    days.push(`${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`);
   }
-  return months;
+  return days;
 }
 
 /** Stats de todos los días del archivo, en tramos de 60 días (el máximo del RPC). */
@@ -93,11 +87,14 @@ function todayStatus(mode: GameMode, today: string): DayStatus {
 function resultLine(mode: GameMode, result: DayResult | undefined, status: DayStatus) {
   const max = GAME_MODES[mode].maxAttempts;
   if (status === "playing") return "La dejaste a medias";
-  if (status === "none" || !result) return status === "won" ? "Acertada" : status === "lost" ? "Fallada" : "No la has jugado";
+  if (status === "none") return "Aún no la has jugado";
+  if (!result) return status === "won" ? "Acertada" : "Fallada";
   if (!result.won) return `Fallada · X/${max}`;
   const time = mode === "classic" && result.time ? ` · ${result.time.toFixed(2)}s` : "";
   return `Acertada · ${mode === "classic" ? "intento" : "pista"} ${result.score}/${max}${time}`;
 }
+
+const pressable = "hover:translate-x-[2px] hover:translate-y-[2px] hover:shadow-none shadow-hard transition-all";
 
 export default function ArchiveCalendar() {
   const router = useRouter();
@@ -111,9 +108,10 @@ export default function ArchiveCalendar() {
   const [stats, setStats] = useState<Record<string, DayStats>>({});
   const [statsLoaded, setStatsLoaded] = useState(false);
   const [todayState, setTodayState] = useState<DayStatus>("none");
-  const [selected, setSelected] = useState<string | null>(null);
-  const detailRef = useRef<HTMLDivElement>(null);
+  const [visibleMonth, setVisibleMonth] = useState<number | null>(null);
+  const [openDay, setOpenDay] = useState<string | null>(null);
   const viewedRef = useRef<GameMode | null>(null);
+  const touchStartX = useRef<number | null>(null);
 
   const dates = useMemo(() => (today ? archiveDates(mode, today) : []), [mode, today]);
 
@@ -123,6 +121,10 @@ export default function ArchiveCalendar() {
     initAmplitude();
     const now = getMadridDateString();
     setToday(now);
+    setOpenDay(null);
+    // Se abre en el mes del último día jugable (ayer); el día 1 sería el mes anterior
+    const yesterday = shiftDateString(now, -1);
+    setVisibleMonth(monthIndex(monthOf(yesterday >= ARCHIVE_START[mode] ? yesterday : now)));
 
     const refresh = () => {
       setStatuses(loadDayStatuses(mode));
@@ -131,15 +133,8 @@ export default function ArchiveCalendar() {
     refresh();
     setTodayState(todayStatus(mode, now));
 
-    const local = loadDayStatuses(mode);
-    const firstUnplayed = archiveDates(mode, now).find(
-      (date) => local[date] !== "won" && local[date] !== "lost"
-    );
-    setSelected(firstUnplayed ?? archiveDates(mode, now)[0] ?? null);
-
     let cancelled = false;
     setStatsLoaded(false);
-    const yesterday = shiftDateString(now, -1);
     if (yesterday >= ARCHIVE_START[mode]) {
       void fetchAllStats(mode, ARCHIVE_START[mode], yesterday).then((data) => {
         if (cancelled) return;
@@ -177,7 +172,17 @@ export default function ArchiveCalendar() {
     amplitudeEvents.archiveCalendarViewed(mode, played, dates.length);
   }, [today, mode, dates, statuses]);
 
-  if (!today) {
+  // Escape cierra la ficha del día
+  useEffect(() => {
+    if (!openDay) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpenDay(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [openDay]);
+
+  if (!today || visibleMonth == null) {
     return (
       <div className="min-h-screen bg-papel flex items-center justify-center">
         <p className="font-black uppercase tracking-wide">Cargando…</p>
@@ -185,15 +190,24 @@ export default function ArchiveCalendar() {
     );
   }
 
-  const months = buildMonths(ARCHIVE_START[mode], today);
+  const firstMonth = monthIndex(monthOf(ARCHIVE_START[mode]));
+  const lastMonth = monthIndex(monthOf(today));
+  const canGoBack = visibleMonth > firstMonth;
+  const canGoForward = visibleMonth < lastMonth;
+  const goToMonth = (delta: number) => {
+    setVisibleMonth((current) =>
+      current == null ? current : Math.min(lastMonth, Math.max(firstMonth, current + delta))
+    );
+  };
+  const shownMonth = monthFromIndex(visibleMonth);
+
   const playedCount = dates.filter((date) => statuses[date] === "won" || statuses[date] === "lost").length;
   const wonCount = dates.filter((date) => statuses[date] === "won").length;
   const unplayed = dates.filter((date) => statuses[date] !== "won" && statuses[date] !== "lost");
 
-  const selectDay = (date: string) => {
-    setSelected(date);
+  const openDetail = (date: string) => {
+    setOpenDay(date);
     amplitudeEvents.archiveDaySelected(mode, date, statuses[date] ?? "none");
-    requestAnimationFrame(() => detailRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
   };
 
   const playRandom = () => {
@@ -204,28 +218,33 @@ export default function ArchiveCalendar() {
     router.push(archivePath(mode, date));
   };
 
-  const selectedStatus: DayStatus = selected ? statuses[selected] ?? "none" : "none";
-  const selectedStats = selected ? stats[selected] : undefined;
+  const openStatus: DayStatus = openDay ? statuses[openDay] ?? "none" : "none";
+  const openStats = openDay ? stats[openDay] : undefined;
+  const openResult = openDay ? results[openDay] : undefined;
 
   return (
     <div className="min-h-screen bg-papel flex items-start justify-center p-4">
-      <div className="max-w-2xl w-full">
-        <header className="mb-6">
+      <div className="max-w-md w-full">
+        <header className="mb-5">
           <div className="flex items-center justify-between gap-3 mb-4">
-            <Link href="/" className="text-[1.6rem] min-[400px]:text-[2rem] sm:text-5xl text-black leading-none pt-1" aria-label="Songdle, ir a la canción de hoy">
+            <Link
+              href="/"
+              className="text-[1.6rem] min-[400px]:text-[2rem] text-black leading-none pt-1"
+              aria-label="Songdle, ir a la canción de hoy"
+            >
               <Logo />
             </Link>
             <Link
               href={config.path}
               onClick={() => amplitudeEvents.archiveCtaClicked("calendar_header", "today")}
-              className="border-3 border-black bg-white px-3 py-2 text-xs font-black uppercase tracking-wide hover:translate-x-[2px] hover:translate-y-[2px] hover:shadow-none shadow-hard transition-all"
+              className={`border-3 border-black bg-white px-3 py-2 text-xs font-black uppercase tracking-wide ${pressable}`}
             >
               La de hoy
             </Link>
           </div>
-          <h1 className="text-3xl font-black uppercase tracking-tight">Archivo</h1>
+          <h1 className="text-3xl font-black uppercase tracking-tight">Días anteriores</h1>
           <p className="mt-1 text-sm font-medium text-black/70">
-            Juega los días que te perdiste. No cuentan para tus estadísticas ni tu racha.
+            Elige un día y juega su canción. No cuenta para tu racha.
           </p>
         </header>
 
@@ -236,166 +255,158 @@ export default function ArchiveCalendar() {
               <button
                 key={item}
                 type="button"
-                onClick={() => router.replace(item === "classic" ? "/archivo" : `/archivo?modo=${item}`, { scroll: false })}
+                onClick={() =>
+                  router.replace(item === "classic" ? "/archivo" : `/archivo?modo=${item}`, { scroll: false })
+                }
                 aria-pressed={active}
                 className={`font-display inline-flex items-center gap-1.5 border-3 border-black py-1 pl-1.5 pr-3 text-xs font-extrabold uppercase tracking-wide transition-all ${
-                  active ? "bg-black text-white" : "bg-white hover:translate-x-[2px] hover:translate-y-[2px] hover:shadow-none shadow-hard"
+                  active ? "bg-black text-white" : `bg-white ${pressable}`
                 }`}
               >
-                <ModeDisc attempts={GAME_MODES[item].maxAttempts} className={`h-4 w-4 flex-none ${active ? "rounded-full ring-2 ring-white" : ""}`} />
+                <ModeDisc
+                  attempts={GAME_MODES[item].maxAttempts}
+                  className={`h-4 w-4 flex-none ${active ? "rounded-full ring-2 ring-white" : ""}`}
+                />
                 {GAME_MODES[item].title}
               </button>
             );
           })}
         </nav>
 
-        <main className="bg-white border-3 border-black shadow-hard-lg p-4 sm:p-6">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <p className="text-sm font-black uppercase">
-              {playedCount} de {dates.length} días jugados
+        <main
+          className="bg-white border-3 border-black shadow-hard-lg p-4"
+          onTouchStart={(event) => {
+            touchStartX.current = event.touches[0]?.clientX ?? null;
+          }}
+          onTouchEnd={(event) => {
+            const start = touchStartX.current;
+            touchStartX.current = null;
+            const end = event.changedTouches[0]?.clientX;
+            if (start == null || end == null || Math.abs(end - start) < 60) return;
+            goToMonth(end < start ? 1 : -1);
+          }}
+        >
+          {/* Mes visible y flechas */}
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => goToMonth(-1)}
+              disabled={!canGoBack}
+              aria-label="Mes anterior"
+              className={`h-10 w-10 flex items-center justify-center border-3 border-black text-xl font-black ${
+                canGoBack ? `bg-white ${pressable}` : "border-black/20 text-black/20 cursor-not-allowed"
+              }`}
+            >
+              ‹
+            </button>
+            <h2 className="text-lg font-black uppercase tracking-tight" aria-live="polite">
+              {formatMonth(shownMonth.year, shownMonth.month)}
+            </h2>
+            <button
+              type="button"
+              onClick={() => goToMonth(1)}
+              disabled={!canGoForward}
+              aria-label="Mes siguiente"
+              className={`h-10 w-10 flex items-center justify-center border-3 border-black text-xl font-black ${
+                canGoForward ? `bg-white ${pressable}` : "border-black/20 text-black/20 cursor-not-allowed"
+              }`}
+            >
+              ›
+            </button>
+          </div>
+
+          <div className="grid grid-cols-7 gap-1.5">
+            {WEEKDAYS.map((day) => (
+              <div key={day} className="pb-1 text-center text-[10px] font-black text-black/40">
+                {day}
+              </div>
+            ))}
+            {monthDays(shownMonth).map((date, index) => {
+              if (!date) return <div key={`gap-${index}`} />;
+              const dayNumber = Number(date.slice(8));
+
+              if (date === today) {
+                return (
+                  <Link
+                    key={date}
+                    href={config.path}
+                    onClick={() => amplitudeEvents.archiveCtaClicked("calendar_today", "today")}
+                    className="aspect-square border-2 border-black bg-black text-white flex flex-col items-center justify-center"
+                    title={todayState === "won" || todayState === "lost" ? "Ya la has jugado" : "La canción de hoy"}
+                  >
+                    <span className="text-base font-black leading-none">{dayNumber}</span>
+                    <span className="mt-0.5 text-[8px] font-black uppercase">Hoy</span>
+                  </Link>
+                );
+              }
+
+              if (!dates.includes(date)) {
+                return (
+                  <div
+                    key={date}
+                    className="aspect-square flex items-center justify-center text-sm font-bold text-black/20"
+                  >
+                    {dayNumber}
+                  </div>
+                );
+              }
+
+              const status = statuses[date] ?? "none";
+              const dayStats = stats[date];
+              const rate = dayStats && dayStats.played > 0 ? dayStats.winRate : null;
+              return (
+                <button
+                  key={date}
+                  type="button"
+                  onClick={() => openDetail(date)}
+                  aria-label={`${formatLongDate(date)}: ${resultLine(mode, results[date], status)}`}
+                  className={`aspect-square border-2 border-black flex flex-col items-center justify-center active:translate-x-[1px] active:translate-y-[1px] hover:bg-opacity-80 transition-transform ${STATUS_CELL[status]}`}
+                >
+                  <span className="text-base font-black leading-none">{dayNumber}</span>
+                  <span className="mt-1 text-[9px] font-bold leading-none text-black/60 min-h-[9px]">
+                    {rate != null ? `${Math.round(rate)}%` : ""}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Leyenda */}
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
+            {LEGEND.map(({ status, label }) => (
+              <span key={status} className="inline-flex items-center gap-1 text-[10px] font-bold uppercase text-black/60">
+                <span className={`inline-block h-3 w-3 border-2 border-black ${STATUS_CELL[status]}`} />
+                {label}
+              </span>
+            ))}
+          </div>
+          <p className="mt-1 text-center text-[10px] font-bold uppercase text-black/50">
+            El % es la gente que la acertó ese día
+          </p>
+
+          {/* Resumen y azar */}
+          <div className="mt-4 flex items-center justify-between gap-3 border-t-3 border-black pt-4">
+            <p className="text-xs font-black uppercase">
+              {playedCount} de {dates.length} jugados
               {playedCount > 0 && (
-                <span className="text-black/50"> · {wonCount} {wonCount === 1 ? "acertado" : "acertados"}</span>
+                <span className="block text-black/50">
+                  {wonCount} {wonCount === 1 ? "acertado" : "acertados"}
+                </span>
               )}
             </p>
             {dates.length > 0 && (
               <button
                 type="button"
                 onClick={playRandom}
-                className="border-3 border-black bg-oro px-3 py-2 text-xs font-black uppercase tracking-wide hover:translate-x-[2px] hover:translate-y-[2px] hover:shadow-none shadow-hard transition-all"
+                className={`border-3 border-black bg-oro px-3 py-2 text-xs font-black uppercase tracking-wide ${pressable}`}
               >
                 🎲 Uno al azar
               </button>
             )}
           </div>
 
-          {months.map(({ year, month, days }) => (
-            <section key={`${year}-${month}`} className="mb-6">
-              <h2 className="mb-2 text-xs font-black uppercase tracking-widest text-black/60">
-                {formatMonth(year, month)}
-              </h2>
-              <div className="grid grid-cols-7 gap-1 sm:gap-2">
-                {WEEKDAYS.map((day) => (
-                  <div key={day} className="text-center text-[10px] font-black text-black/40">
-                    {day}
-                  </div>
-                ))}
-                {days.map((date, index) => {
-                  if (!date) return <div key={`gap-${index}`} />;
-                  const dayNumber = Number(date.slice(8));
-                  if (date === today) {
-                    return (
-                      <Link
-                        key={date}
-                        href={config.path}
-                        onClick={() => amplitudeEvents.archiveCtaClicked("calendar_today", "today")}
-                        className={`aspect-square border-2 border-black flex flex-col items-center justify-center text-white bg-black ${todayState === "won" ? "ring-3 ring-acierto" : ""}`}
-                        title="La canción de hoy"
-                      >
-                        <span className="text-sm font-black leading-none">{dayNumber}</span>
-                        <span className="text-[8px] font-black uppercase mt-0.5">Hoy</span>
-                      </Link>
-                    );
-                  }
-                  const playable = dates.includes(date);
-                  if (!playable) {
-                    return (
-                      <div key={date} className="aspect-square flex items-center justify-center text-sm font-bold text-black/20">
-                        {dayNumber}
-                      </div>
-                    );
-                  }
-                  const status = statuses[date] ?? "none";
-                  const dayStats = stats[date];
-                  const isSelected = selected === date;
-                  return (
-                    <button
-                      key={date}
-                      type="button"
-                      onClick={() => selectDay(date)}
-                      aria-pressed={isSelected}
-                      aria-label={`${formatLongDate(date)}: ${resultLine(mode, results[date], status)}`}
-                      className={`aspect-square border-2 border-black flex flex-col items-center justify-center transition-transform ${STATUS_CELL[status]} ${
-                        isSelected ? "ring-3 ring-rec ring-offset-1 relative z-10" : "hover:scale-105"
-                      }`}
-                    >
-                      <span className="text-sm font-black leading-none">
-                        {dayNumber}
-                        {STATUS_MARK[status] && <span className="ml-0.5 text-[10px]">{STATUS_MARK[status]}</span>}
-                      </span>
-                      <span className="mt-0.5 text-[9px] font-bold leading-none text-black/60 min-h-[9px]">
-                        {dayStats && dayStats.played > 0 && dayStats.winRate != null ? `${Math.round(dayStats.winRate)}%` : ""}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-          ))}
-
-          <p className="mb-4 text-center text-[10px] font-bold uppercase text-black/50">
-            ✓ acertada · ✗ fallada · • a medias · % = acierto de la gente ese día
-          </p>
-
-          {selected && (
-            <div ref={detailRef} className="border-3 border-black bg-papel p-4 scroll-mt-4">
-              <p className="text-[10px] font-black uppercase tracking-widest text-black/50">
-                {config.title} #{gameNumberForDate(selected)}
-              </p>
-              <h3 className="text-xl font-black uppercase tracking-tight mb-3">{formatLongDate(selected)}</h3>
-
-              <div className="grid grid-cols-2 gap-2 mb-4">
-                <div className="border-2 border-black bg-white p-2 col-span-2">
-                  <p className="text-[10px] font-black uppercase text-black/50">Tu partida</p>
-                  <p className="text-sm font-black">{resultLine(mode, results[selected], selectedStatus)}</p>
-                </div>
-                <div className="border-2 border-black bg-white p-2">
-                  <p className="text-[10px] font-black uppercase text-black/50">Acierto</p>
-                  <p className="text-lg font-black">
-                    {selectedStats && selectedStats.played > 0 && selectedStats.winRate != null
-                      ? `${Math.round(selectedStats.winRate)}%`
-                      : statsLoaded ? "—" : "…"}
-                  </p>
-                  {selectedStats && selectedStats.played > 0 && (
-                    <p className="text-[10px] font-bold uppercase text-black/50">
-                      {selectedStats.won} de {selectedStats.played}
-                    </p>
-                  )}
-                </div>
-                <div className="border-2 border-black bg-white p-2">
-                  <p className="text-[10px] font-black uppercase text-black/50">
-                    {mode === "classic" ? "Tiempo medio" : "Pista media"}
-                  </p>
-                  <p className="text-lg font-black font-mono">
-                    {mode === "classic"
-                      ? selectedStats?.avgWinSeconds != null
-                        ? `${selectedStats.avgWinSeconds.toFixed(2)}s`
-                        : statsLoaded ? "—" : "…"
-                      : selectedStats?.avgWinAttempts != null
-                        ? selectedStats.avgWinAttempts.toFixed(1)
-                        : statsLoaded ? "—" : "…"}
-                  </p>
-                  <p className="text-[10px] font-bold uppercase text-black/50">al acertar</p>
-                </div>
-              </div>
-
-              <Link
-                href={archivePath(mode, selected)}
-                onClick={() => amplitudeEvents.archiveCtaClicked("calendar", "day")}
-                className="block w-full py-3 text-center bg-black text-white border-3 border-black font-black uppercase tracking-wide hover:translate-x-[2px] hover:translate-y-[2px] hover:shadow-none shadow-hard transition-all"
-              >
-                {selectedStatus === "won" || selectedStatus === "lost"
-                  ? results[selected] && results[selected].source !== "archive"
-                    ? "Jugar otra vez"
-                    : "Ver resultado"
-                  : selectedStatus === "playing"
-                    ? "Continuar"
-                    : "Jugar este día"}
-              </Link>
-            </div>
-          )}
-
           {dates.length === 0 && (
-            <p className="text-center text-sm font-bold text-black/60">
+            <p className="mt-4 text-center text-sm font-bold text-black/60">
               Todavía no hay días anteriores en este modo.
             </p>
           )}
@@ -403,6 +414,93 @@ export default function ArchiveCalendar() {
 
         <GameFooter />
       </div>
+
+      {/* Ficha del día: hoja inferior en móvil, ventana centrada en escritorio */}
+      {openDay && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 sm:p-4"
+          onClick={() => setOpenDay(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={formatLongDate(openDay)}
+            className="w-full max-w-md bg-white border-3 border-black shadow-hard-lg p-5"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="mb-4 flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-black uppercase tracking-widest text-black/50">
+                  {config.title} #{gameNumberForDate(openDay)}
+                </p>
+                <h3 className="text-xl font-black uppercase tracking-tight">{formatLongDate(openDay)}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOpenDay(null)}
+                aria-label="Cerrar"
+                className="text-2xl font-black leading-none"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className={`mb-3 border-2 border-black p-3 ${STATUS_CELL[openStatus]}`}>
+              <p className="text-[10px] font-black uppercase text-black/60">Tu partida</p>
+              <p className="text-sm font-black">{resultLine(mode, openResult, openStatus)}</p>
+            </div>
+
+            <div className="mb-4 grid grid-cols-2 gap-2">
+              <div className="border-2 border-black bg-papel p-3">
+                <p className="text-[10px] font-black uppercase text-black/50">La acertó</p>
+                <p className="text-2xl font-black">
+                  {openStats && openStats.played > 0 && openStats.winRate != null
+                    ? `${Math.round(openStats.winRate)}%`
+                    : statsLoaded
+                      ? "—"
+                      : "…"}
+                </p>
+                <p className="text-[10px] font-bold uppercase text-black/50">
+                  {openStats && openStats.played > 0 ? `${openStats.won} de ${openStats.played}` : "de la gente"}
+                </p>
+              </div>
+              <div className="border-2 border-black bg-papel p-3">
+                <p className="text-[10px] font-black uppercase text-black/50">
+                  {mode === "classic" ? "Tiempo medio" : "Pista media"}
+                </p>
+                <p className="text-2xl font-black font-mono">
+                  {mode === "classic"
+                    ? openStats?.avgWinSeconds != null
+                      ? `${openStats.avgWinSeconds.toFixed(1)}s`
+                      : statsLoaded
+                        ? "—"
+                        : "…"
+                    : openStats?.avgWinAttempts != null
+                      ? openStats.avgWinAttempts.toFixed(1)
+                      : statsLoaded
+                        ? "—"
+                        : "…"}
+                </p>
+                <p className="text-[10px] font-bold uppercase text-black/50">al acertar</p>
+              </div>
+            </div>
+
+            <Link
+              href={archivePath(mode, openDay)}
+              onClick={() => amplitudeEvents.archiveCtaClicked("calendar", "day")}
+              className={`block w-full py-4 text-center bg-black text-white border-3 border-black font-black uppercase tracking-wide ${pressable}`}
+            >
+              {openStatus === "won" || openStatus === "lost"
+                ? openResult && openResult.source !== "archive"
+                  ? "Jugar otra vez"
+                  : "Ver resultado"
+                : openStatus === "playing"
+                  ? "Continuar"
+                  : "Jugar este día"}
+            </Link>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

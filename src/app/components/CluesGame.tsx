@@ -3,10 +3,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import { songs, type Song } from "@/app/data/songs";
-import { getTodaySong } from "@/lib/daily-song";
+import { getSongForDate } from "@/lib/daily-song";
 import { getMadridDateString } from "@/lib/madrid-date";
 import { GAME_MODES } from "@/lib/game-modes";
-import { getGameNumber } from "@/lib/game-number";
+import {
+  archivePath,
+  formatShortDate,
+  gameNumberForDate,
+  loadArchiveGame,
+  recordResult,
+  saveArchiveGame,
+} from "@/lib/archive";
 import {
   applyCluesAction,
   buildStageCells,
@@ -35,7 +42,12 @@ import {
   getWhatsAppShareHref,
   renderCluesShareImageBlob,
 } from "@/lib/share";
-import { amplitudeEvents, initAmplitude, setAnalyticsMode } from "@/lib/amplitude";
+import {
+  amplitudeEvents,
+  initAmplitude,
+  setAnalyticsArchive,
+  setAnalyticsMode,
+} from "@/lib/amplitude";
 import NextSongCountdown from "./NextSongCountdown";
 import GameHeader from "./GameHeader";
 import GameFooter from "./GameFooter";
@@ -44,7 +56,13 @@ import HowToPlayModal from "./HowToPlayModal";
 import SongAutocomplete from "./SongAutocomplete";
 import ClipPlayer from "./ClipPlayer";
 import { SegmentDisc, type SegmentFill } from "./Brand";
-import { publishModeResult, saveModeProgress } from "@/lib/classic-daily-stats";
+import {
+  fetchDailyStatsRange,
+  publishModeResult,
+  saveModeProgress,
+  type DayStats,
+} from "@/lib/classic-daily-stats";
+import { ArchiveEndCard, ArchivePromo } from "./ArchiveCards";
 
 const CELL_MARK: Record<StageCell, string> = {
   unused: "",
@@ -96,8 +114,15 @@ function findCatalogSong(value: string): Song | undefined {
   );
 }
 
-export default function CluesGame({ mode }: { mode: CluesMode }) {
+/**
+ * Tres/Cinco pistas. Con `archiveDate` es una partida del archivo: se guarda aparte, no toca
+ * estadísticas ni racha y no se envía a Supabase.
+ */
+export default function CluesGame({ mode, archiveDate }: { mode: CluesMode; archiveDate?: string }) {
   const config = GAME_MODES[mode];
+  const isArchive = Boolean(archiveDate);
+  const resolveGameDate = () => archiveDate ?? getMadridDateString();
+  const [dayStats, setDayStats] = useState<DayStats | null>(null);
   const [guess, setGuess] = useState("");
   const [round, setRound] = useState<CluesRoundState>(createCluesRoundState);
   const [isLoaded, setIsLoaded] = useState(false);
@@ -105,7 +130,7 @@ export default function CluesGame({ mode }: { mode: CluesMode }) {
   const [statistics, setStatistics] = useState<Statistics>(() => defaultStatistics(mode));
   const [showStats, setShowStats] = useState(false);
   const [showHowToPlay, setShowHowToPlay] = useState(false);
-  const [todaySong, setTodaySong] = useState<Song>(() => getTodaySong(new Date(), mode));
+  const [todaySong, setTodaySong] = useState<Song>(() => getSongForDate(resolveGameDate(), mode));
   const [songReady, setSongReady] = useState(false);
   const [tripleWin, setTripleWin] = useState(false);
   const statsUpdatedRef = useRef(false);
@@ -122,13 +147,17 @@ export default function CluesGame({ mode }: { mode: CluesMode }) {
 
   useEffect(() => {
     setAnalyticsMode(mode);
+    setAnalyticsArchive(archiveDate ?? null);
     initAmplitude();
-    setTodaySong(getTodaySong(new Date(), mode));
+    const todayDate = archiveDate ?? getMadridDateString();
+    const song = getSongForDate(todayDate, mode);
+    setTodaySong(song);
     setSongReady(true);
 
-    const todayDate = getMadridDateString();
-    const saved = loadJson<CluesRoundState & { gameDate?: string }>(config.storageKey);
-    if (saved && saved.gameDate === todayDate) {
+    const saved = archiveDate
+      ? loadArchiveGame<CluesRoundState & { gameDate?: string }>(mode, archiveDate)
+      : loadJson<CluesRoundState & { gameDate?: string }>(config.storageKey);
+    if (saved && (archiveDate || saved.gameDate === todayDate)) {
       setRound({
         attempts: saved.attempts ?? [],
         stageIndex: saved.stageIndex ?? 0,
@@ -138,21 +167,29 @@ export default function CluesGame({ mode }: { mode: CluesMode }) {
       });
       if (saved.gameWon || saved.gameLost) {
         statsUpdatedRef.current = true;
-        // Por si el envío falló al terminar (se deduplica por día en publishModeResult)
-        void publishModeResult(mode, {
-          gameDate: todayDate,
-          songId: getTodaySong(new Date(), mode).id,
-          won: saved.gameWon ?? false,
-          attempts: saved.gameWon ? (saved.stageIndex ?? 0) + 1 : (saved.attempts ?? []).length,
-          elapsedSeconds: 0,
-        });
+        const score = saved.gameWon ? (saved.stageIndex ?? 0) + 1 : (saved.attempts ?? []).length;
+        if (archiveDate) {
+          void fetchDailyStatsRange(mode, archiveDate, archiveDate).then((stats) =>
+            setDayStats(stats[archiveDate] ?? null)
+          );
+        } else {
+          recordResult(mode, todayDate, { won: saved.gameWon ?? false, score, source: "daily" });
+          // Por si el envío falló al terminar (se deduplica por día en publishModeResult)
+          void publishModeResult(mode, {
+            gameDate: todayDate,
+            songId: song.id,
+            won: saved.gameWon ?? false,
+            attempts: score,
+            elapsedSeconds: 0,
+          });
+        }
       }
-    } else if (saved) {
+    } else if (saved && !archiveDate) {
       localStorage.removeItem(config.storageKey);
     }
 
     setStatistics(loadStatistics(mode));
-    setTripleWin(hasTripleWinToday(todayDate));
+    if (!archiveDate) setTripleWin(hasTripleWinToday(todayDate));
 
     const tutorialSeen = localStorage.getItem(config.tutorialKey);
     if (!tutorialSeen) {
@@ -160,15 +197,20 @@ export default function CluesGame({ mode }: { mode: CluesMode }) {
     }
 
     setIsLoaded(true);
-  }, [mode, config.storageKey, config.tutorialKey]);
+  }, [mode, config.storageKey, config.tutorialKey, archiveDate]);
 
   useEffect(() => {
     if (!isLoaded) return;
+    if (archiveDate) {
+      // No guardar entradas vacías al solo abrir un día del archivo
+      if (round.attempts.length > 0) saveArchiveGame(mode, archiveDate, { ...round, gameDate: archiveDate });
+      return;
+    }
     saveJson(config.storageKey, {
       ...round,
       gameDate: getMadridDateString(),
     });
-  }, [round, isLoaded, config.storageKey]);
+  }, [round, isLoaded, config.storageKey, archiveDate, mode]);
 
   useEffect(() => {
     if (historyRef.current && round.attempts.length > 0) {
@@ -188,6 +230,15 @@ export default function CluesGame({ mode }: { mode: CluesMode }) {
     if (statsUpdatedRef.current) return;
     statsUpdatedRef.current = true;
     const winStage = next.gameWon ? next.stageIndex + 1 : next.attempts.length;
+    if (archiveDate) {
+      // Archivo: no cuenta para estadísticas ni racha; solo se apunta el resultado del día
+      recordResult(mode, archiveDate, { won: next.gameWon, score: winStage, source: "archive" });
+      void fetchDailyStatsRange(mode, archiveDate, archiveDate).then((stats) =>
+        setDayStats(stats[archiveDate] ?? null)
+      );
+      return;
+    }
+    recordResult(mode, getMadridDateString(), { won: next.gameWon, score: winStage, source: "daily" });
     const newStats = updateModeStatistics({
       mode,
       previous: statistics,
@@ -222,7 +273,7 @@ export default function CluesGame({ mode }: { mode: CluesMode }) {
     } else if (next.gameLost) {
       amplitudeEvents.gameLost(next.attempts.length, 0, todaySong.displayName);
       recordFinish(next);
-    } else {
+    } else if (!isArchive) {
       // Acción sin terminar (fallo o pasar): actualizar la partida en curso
       progressSavedRef.current = true;
       void saveModeProgress(mode, {
@@ -236,7 +287,7 @@ export default function CluesGame({ mode }: { mode: CluesMode }) {
 
   // Primera escucha de la sesión: registrar la partida como empezada
   const handleClipPlay = () => {
-    if (statsUpdatedRef.current || progressSavedRef.current) return;
+    if (isArchive || statsUpdatedRef.current || progressSavedRef.current) return;
     progressSavedRef.current = true;
     void saveModeProgress(mode, {
       gameDate: getMadridDateString(),
@@ -278,8 +329,11 @@ export default function CluesGame({ mode }: { mode: CluesMode }) {
   };
 
   const shareResults = async (medium: "native" | "clipboard" | "whatsapp" = "native") => {
-    const gameNumber = getGameNumber();
-    const shareUrl = getShareUrl(medium, config.path);
+    const gameNumber = gameNumberForDate(resolveGameDate());
+    const archiveLabel = archiveDate ? formatShortDate(archiveDate) : undefined;
+    const shareUrl = archiveDate
+      ? getShareUrl(medium, archivePath(mode, archiveDate), "archive")
+      : getShareUrl(medium, config.path);
     const shareText = buildCluesShareText({
       mode,
       gameNumber,
@@ -288,6 +342,7 @@ export default function CluesGame({ mode }: { mode: CluesMode }) {
       maxAttempts: config.maxAttempts,
       cells,
       shareUrl,
+      archiveLabel,
     });
 
     if (medium === "whatsapp") {
@@ -303,6 +358,7 @@ export default function CluesGame({ mode }: { mode: CluesMode }) {
       stageCount: round.gameWon ? round.stageIndex + 1 : config.maxAttempts,
       maxAttempts: config.maxAttempts,
       cells,
+      archiveLabel,
     });
     const imageFile = imageBlob
       ? new File([imageBlob], `songdle-${mode}-${gameNumber}.png`, { type: "image/png" })
@@ -347,6 +403,7 @@ export default function CluesGame({ mode }: { mode: CluesMode }) {
       <div className="max-w-2xl w-full">
         <GameHeader
           mode={mode}
+          archiveDate={archiveDate}
           onOpenHowToPlay={() => {
             setShowHowToPlay(true);
             amplitudeEvents.tutorialOpened();
@@ -540,6 +597,13 @@ export default function CluesGame({ mode }: { mode: CluesMode }) {
                   </div>
                 </div>
 
+                {dayStats && dayStats.played > 0 && (
+                  <p className="mt-6 border-3 border-black bg-white p-3 text-center text-xs font-black uppercase">
+                    Ese día la acertó el {Math.round(dayStats.winRate ?? 0)}% ({dayStats.won} de{" "}
+                    {dayStats.played})
+                    {dayStats.avgWinAttempts != null && ` · pista media ${dayStats.avgWinAttempts.toFixed(1)}`}
+                  </p>
+                )}
                 {round.gameWon && (
                   <div className="flex gap-4 mt-6">
                     <div className="flex-1 border-3 border-black bg-white p-3 text-center">
@@ -584,20 +648,27 @@ export default function CluesGame({ mode }: { mode: CluesMode }) {
                 )}
               </div>
 
-              <NextSongCountdown />
+              {archiveDate ? (
+                <ArchiveEndCard mode={mode} date={archiveDate} />
+              ) : (
+                <>
+                  <ArchivePromo mode={mode} />
+                  <NextSongCountdown />
 
-              <div className="border-3 border-black bg-white p-6">
-                <h3 className="text-xl font-black uppercase tracking-tight mb-4 border-b-3 border-black pb-2">
-                  Estadísticas
-                </h3>
-                <StatsPanel
-                  mode={mode}
-                  statistics={statistics}
-                  highlightAttempt={round.gameWon ? round.stageIndex + 1 : null}
-                  tripleWin={tripleWin}
-                  showPointLabels={mode === "cinco"}
-                />
-              </div>
+                  <div className="border-3 border-black bg-white p-6">
+                    <h3 className="text-xl font-black uppercase tracking-tight mb-4 border-b-3 border-black pb-2">
+                      Estadísticas
+                    </h3>
+                    <StatsPanel
+                      mode={mode}
+                      statistics={statistics}
+                      highlightAttempt={round.gameWon ? round.stageIndex + 1 : null}
+                      tripleWin={tripleWin}
+                      showPointLabels={mode === "cinco"}
+                    />
+                  </div>
+                </>
+              )}
             </div>
           )}
         </main>

@@ -158,3 +158,84 @@ export async function publishClassicResult(result: ClassicResult): Promise<Class
   await submitResult("classic", result);
   return fetchClassicDailyStats(result.gameDate);
 }
+
+// ---------- Archivo ----------
+
+export interface DayStats {
+  played: number;
+  won: number;
+  winRate: number | null;
+  avgWinSeconds: number | null;
+  /** Intento (clásico) o pista (Tres/Cinco) media al ganar. */
+  avgWinAttempts: number | null;
+}
+
+/** Stats de cada día entre `from` y `to` (incluidos), por fecha. Vacío si falla o no hay datos. */
+export async function fetchDailyStatsRange(
+  mode: GameMode,
+  from: string,
+  to: string
+): Promise<Record<string, DayStats>> {
+  const supabase = getClient();
+  if (!supabase) return {};
+  try {
+    const { data, error } = await supabase.rpc("daily_stats_range", {
+      p_mode: mode,
+      p_from: from,
+      p_to: to,
+    });
+    if (error || !Array.isArray(data)) return {};
+    const stats: Record<string, DayStats> = {};
+    for (const row of data as Record<string, unknown>[]) {
+      const date = String(row.game_date ?? "").slice(0, 10);
+      if (!date) continue;
+      const played = toCount(row.played);
+      const won = toCount(row.won);
+      stats[date] = {
+        played,
+        won,
+        winRate: toNullableNumber(row.win_rate) ?? (played > 0 ? Math.round((won / played) * 100) : null),
+        avgWinSeconds: toNullableNumber(row.avg_win_seconds),
+        avgWinAttempts: toNullableNumber(row.avg_win_attempts),
+      };
+    }
+    return stats;
+  } catch {
+    return {};
+  }
+}
+
+export interface PlayerDayResult {
+  won: boolean;
+  attempts: number;
+  elapsedSeconds: number;
+}
+
+/** Partidas terminadas de este navegador guardadas en Supabase, por fecha. */
+export async function fetchPlayerResults(mode: GameMode): Promise<Record<string, PlayerDayResult>> {
+  if (typeof window === "undefined") return {};
+  const supabase = getClient();
+  if (!supabase) return {};
+  try {
+    const playerId = localStorage.getItem(PLAYER_KEY);
+    if (!playerId) return {};
+    const { data, error } = await supabase.rpc("player_results", {
+      p_player_id: playerId,
+      p_mode: mode,
+    });
+    if (error || !Array.isArray(data)) return {};
+    const results: Record<string, PlayerDayResult> = {};
+    for (const row of data as Record<string, unknown>[]) {
+      const date = String(row.game_date ?? "").slice(0, 10);
+      if (!date) continue;
+      results[date] = {
+        won: Boolean(row.won),
+        attempts: toCount(row.attempts),
+        elapsedSeconds: toCount(row.elapsed_seconds),
+      };
+    }
+    return results;
+  } catch {
+    return {};
+  }
+}

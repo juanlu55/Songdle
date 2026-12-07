@@ -5,6 +5,13 @@ export default function GameFooter() {
     <footer className="mt-6 text-center" role="contentinfo">
       <nav className="flex justify-center gap-4 text-xs font-bold uppercase tracking-wide flex-wrap" aria-label="Enlaces de navegación">
         <Link
+          href="/archivo"
+          className="text-black/50 hover:text-black transition-colors underline-offset-2 hover:underline"
+        >
+          Días anteriores
+        </Link>
+        <span className="text-black/30">•</span>
+        <Link
           href="/numeros-1-los-40"
           className="text-black/50 hover:text-black transition-colors underline-offset-2 hover:underline"
         >

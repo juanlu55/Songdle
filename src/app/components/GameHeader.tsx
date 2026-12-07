@@ -1,7 +1,10 @@
 "use client";
 
 import { Suspense } from "react";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import { amplitudeEvents } from "@/lib/amplitude";
+import { calendarPath, formatLongDate, gameNumberForDate } from "@/lib/archive";
 import type { GameMode } from "@/lib/game-modes";
 import { GAME_MODES } from "@/lib/game-modes";
 import ModeTabs from "./ModeTabs";
@@ -47,12 +50,15 @@ export default function GameHeader({
   onOpenStats,
   tagline,
   description,
+  archiveDate,
 }: {
   mode: GameMode;
   onOpenHowToPlay: () => void;
   onOpenStats: () => void;
   tagline?: string;
   description?: string;
+  /** Si es una partida del archivo, su fecha AAAA-MM-DD. */
+  archiveDate?: string;
 }) {
   return (
     <header className="mb-6 relative" role="banner">
@@ -62,6 +68,18 @@ export default function GameHeader({
         </h1>
 
         <nav className="flex gap-2" aria-label="Navegación principal">
+          <Link
+            href={calendarPath(mode)}
+            onClick={() => amplitudeEvents.archiveCtaClicked(archiveDate ? "archive_header" : "header", "calendar")}
+            className="border-3 border-black bg-white p-2 hover:translate-x-[2px] hover:translate-y-[2px] hover:shadow-none shadow-hard transition-all"
+            title="Días anteriores"
+            aria-label="Abrir el archivo de días anteriores"
+          >
+            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path strokeLinecap="square" strokeWidth={3} d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4" />
+            </svg>
+          </Link>
+
           <button
             onClick={onOpenHowToPlay}
             className="border-3 border-black bg-white p-2 hover:translate-x-[2px] hover:translate-y-[2px] hover:shadow-none shadow-hard transition-all"
@@ -87,12 +105,27 @@ export default function GameHeader({
       </div>
 
       <Suspense fallback={<div className="mb-3 h-8" />}>
-        <ModeTabs current={mode} />
+        <ModeTabs current={mode} archiveDate={archiveDate} />
       </Suspense>
 
-      <Suspense fallback={null}>
-        <HeaderCopy mode={mode} tagline={tagline} description={description} />
-      </Suspense>
+      {archiveDate ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-3 border-black bg-oro px-3 py-2">
+          <p className="text-xs font-black uppercase tracking-wide">
+            Archivo · #{gameNumberForDate(archiveDate)} · {formatLongDate(archiveDate)}
+          </p>
+          <Link
+            href={calendarPath(mode)}
+            onClick={() => amplitudeEvents.archiveCtaClicked("archive_banner", "calendar")}
+            className="text-xs font-black uppercase underline underline-offset-2"
+          >
+            ← Calendario
+          </Link>
+        </div>
+      ) : (
+        <Suspense fallback={null}>
+          <HeaderCopy mode={mode} tagline={tagline} description={description} />
+        </Suspense>
+      )}
     </header>
   );
 }

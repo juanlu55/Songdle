@@ -58,3 +58,33 @@ export const formatCountdown = (ms: number) => {
     .map((value) => String(value).padStart(2, "0"))
     .join(":");
 };
+
+const DATE_STRING = /^\d{4}-\d{2}-\d{2}$/;
+
+/** true si el texto es una fecha AAAA-MM-DD real. */
+export const isDateString = (value: string | undefined | null): value is string => {
+  if (!value || !DATE_STRING.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day, 12));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+};
+
+/** Número de día absoluto de una fecha AAAA-MM-DD (para restar fechas sin líos de horario). */
+export const dateStringToDayNumber = (value: string) => {
+  const [year, month, day] = value.split("-").map(Number);
+  return Math.round(Date.UTC(year, month - 1, day) / 86_400_000);
+};
+
+/** Suma (o resta) días a una fecha AAAA-MM-DD. */
+export const shiftDateString = (value: string, days: number) => {
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day, 12));
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+};
+
+/** Mediodía en Madrid de una fecha AAAA-MM-DD, como Date. */
+export const dateStringToDate = (value: string) => {
+  const [year, month, day] = value.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day, 11));
+};

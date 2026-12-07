@@ -5,11 +5,11 @@ import { BRAND } from "@/lib/brand-svg";
 
 export const SITE_URL = "https://songdle.es";
 
-export function getShareUrl(medium: string, path?: string) {
+export function getShareUrl(medium: string, path?: string, campaign: "daily" | "archive" = "daily") {
   const url = path ? new URL(path, SITE_URL) : new URL(SITE_URL);
   url.searchParams.set("utm_source", "share");
   url.searchParams.set("utm_medium", medium);
-  url.searchParams.set("utm_campaign", "daily");
+  url.searchParams.set("utm_campaign", campaign);
   return url.toString();
 }
 
@@ -49,6 +49,7 @@ export function buildShareText({
   time,
   clueLines,
   shareUrl,
+  archiveLabel,
 }: {
   gameNumber: number;
   won: boolean;
@@ -57,6 +58,8 @@ export function buildShareText({
   time: string;
   clueLines: string;
   shareUrl: string;
+  /** En partidas del archivo: la fecha, p. ej. "20 nov". */
+  archiveLabel?: string;
 }) {
   const emoji = won ? "🎯" : "❌";
   const attemptsText = won ? `${attemptCount}/${maxAttempts}` : `X/${maxAttempts}`;
@@ -77,7 +80,11 @@ export function buildShareText({
     callToAction = "Esta estuvo difícil 😅 ¿Alguien la tiene?";
   }
 
-  return `🎵 Songdle #${gameNumber}
+  const title = archiveLabel
+    ? `🎵 Songdle #${gameNumber} · Archivo ${archiveLabel}`
+    : `🎵 Songdle #${gameNumber}`;
+
+  return `${title}
 ${emoji} ${attemptsText} · ${time}s ${won && parseFloat(time) < 10 ? "⚡" : ""}
 
 ${clueLines}
@@ -217,6 +224,7 @@ export async function renderShareImageBlob({
   maxAttempts,
   time,
   attempts,
+  archiveLabel,
 }: {
   gameNumber: number;
   won: boolean;
@@ -224,6 +232,7 @@ export async function renderShareImageBlob({
   maxAttempts: number;
   time: string;
   attempts: ShareAttempt[];
+  archiveLabel?: string;
 }): Promise<Blob | null> {
   if (typeof document === "undefined") return null;
 
@@ -243,7 +252,11 @@ export async function renderShareImageBlob({
 
   ctx.font = monoFont(700, 20);
   ctx.fillStyle = "rgba(20,18,16,0.6)";
-  ctx.fillText(`#${gameNumber}  ·  ${won ? "GANADO" : "PERDIDO"}`, 72, 182);
+  ctx.fillText(
+    `#${gameNumber}  ·  ${archiveLabel ? `ARCHIVO ${archiveLabel.toUpperCase()}  ·  ` : ""}${won ? "GANADO" : "PERDIDO"}`,
+    72,
+    182
+  );
 
   ctx.fillStyle = BRAND.tinta;
   ctx.font = displayFont(900, 34);
@@ -303,6 +316,7 @@ export function buildCluesShareText({
   maxAttempts,
   cells,
   shareUrl,
+  archiveLabel,
 }: {
   mode: "tres" | "cinco";
   gameNumber: number;
@@ -311,13 +325,16 @@ export function buildCluesShareText({
   maxAttempts: number;
   cells: StageCell[];
   shareUrl: string;
+  archiveLabel?: string;
 }) {
   const config = GAME_MODES[mode];
   const emoji = won ? "🎯" : "❌";
   const score = won ? `${stageCount}/${maxAttempts}` : `X/${maxAttempts}`;
   const grid = cells.map((cell) => STAGE_CELL_EMOJI[cell]).join("");
 
-  return `🎵 Songdle · ${config.shareLabel} #${gameNumber}
+  const archive = archiveLabel ? ` · Archivo ${archiveLabel}` : "";
+
+  return `🎵 Songdle · ${config.shareLabel} #${gameNumber}${archive}
 ${emoji} ${score}
 ${config.shareIcons}
 ${grid}
@@ -346,6 +363,7 @@ export async function renderCluesShareImageBlob({
   stageCount,
   maxAttempts,
   cells,
+  archiveLabel,
 }: {
   mode: "tres" | "cinco";
   gameNumber: number;
@@ -353,6 +371,7 @@ export async function renderCluesShareImageBlob({
   stageCount: number;
   maxAttempts: number;
   cells: StageCell[];
+  archiveLabel?: string;
 }): Promise<Blob | null> {
   if (typeof document === "undefined") return null;
 
@@ -379,7 +398,11 @@ export async function renderCluesShareImageBlob({
 
   ctx.font = monoFont(700, 20);
   ctx.fillStyle = "rgba(20,18,16,0.6)";
-  ctx.fillText(`#${gameNumber}  ·  ${won ? "GANADO" : "PERDIDO"}`, 72, 222);
+  ctx.fillText(
+    `#${gameNumber}  ·  ${archiveLabel ? `ARCHIVO ${archiveLabel.toUpperCase()}  ·  ` : ""}${won ? "GANADO" : "PERDIDO"}`,
+    72,
+    222
+  );
 
   ctx.fillStyle = BRAND.tinta;
   ctx.font = displayFont(900, 34);

@@ -8,7 +8,9 @@
     "start": "next start",
     "lint": "eslint",
     "test:daily-song": "npx --yes tsx scripts/assert-playable-daily-songs.ts",
-    "test:game-modes": "npx --yes tsx scripts/assert-game-modes.ts"
+    "test:game-modes": "npx --yes tsx scripts/assert-game-modes.ts",
+    "test:schedule": "npx --yes tsx scripts/assert-daily-schedule.ts",
+    "schedule:generate": "npx --yes tsx scripts/generate-daily-schedule.ts"
   },
   "dependencies": {
     "@amplitude/analytics-browser": "^2.30.1",

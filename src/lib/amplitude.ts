@@ -5,8 +5,15 @@ import type { GameMode } from '@/lib/game-modes';
 let isInitialized = false;
 let currentMode: GameMode = 'classic';
 
+let currentContext: Record<string, string | number | boolean> = { archive: false };
+
 export const setAnalyticsMode = (mode: GameMode) => {
   currentMode = mode;
+};
+
+/** Marca los eventos siguientes como partida del archivo (o del día). */
+export const setAnalyticsArchive = (archiveDate: string | null) => {
+  currentContext = archiveDate ? { archive: true, game_date: archiveDate } : { archive: false };
 };
 
 export const initAmplitude = () => {
@@ -46,7 +53,7 @@ export const initAmplitude = () => {
 // Eventos personalizados
 export const trackEvent = (eventName: string, properties?: Record<string, string | number | boolean>) => {
   if (isInitialized) {
-    amplitude.track(eventName, { mode: currentMode, ...properties });
+    amplitude.track(eventName, { mode: currentMode, ...currentContext, ...properties });
   }
 };
 
@@ -198,6 +205,25 @@ export const amplitudeEvents = {
       game_date: gameDate,
       action: 'triple_win',
     });
+  },
+
+  // ---------- Archivo ----------
+
+  /** Clic en una entrada al archivo. source: header, daily_end, archive_end, footer… */
+  archiveCtaClicked: (source: string, target: 'calendar' | 'day' | 'random' | 'today') => {
+    trackEvent('archive_cta_clicked', { source, target, action: 'open_archive' });
+  },
+
+  archiveCalendarViewed: (calendarMode: GameMode, playedDays: number, totalDays: number) => {
+    trackEvent('archive_calendar_viewed', {
+      calendar_mode: calendarMode,
+      played_days: playedDays,
+      total_days: totalDays,
+    });
+  },
+
+  archiveDaySelected: (calendarMode: GameMode, date: string, status: string) => {
+    trackEvent('archive_day_selected', { calendar_mode: calendarMode, day: date, status });
   },
 };
 

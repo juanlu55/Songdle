@@ -7,6 +7,9 @@ const STORAGE_KEYS = [
   "songdle-game-state",
   "songdle-game-state-tres",
   "songdle-game-state-cinco",
+  "songdle-archive-classic",
+  "songdle-archive-tres",
+  "songdle-archive-cinco",
 ];
 
 export default function ResetPage() {

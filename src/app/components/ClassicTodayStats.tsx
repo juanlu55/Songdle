@@ -5,14 +5,16 @@ function paceLine(userSeconds: number, avgSeconds: number) {
   const delta = Math.round((1 - userSeconds / avgSeconds) * 100);
   if (delta > 0) return `Un ${delta}% más rápido que la media`;
   if (delta < 0) return `Un ${Math.abs(delta)}% más lento que la media`;
-  return "Justo en la media de hoy";
+  return "Justo en la media";
 }
 
 export default function ClassicTodayStats({
   stats,
   won,
   userSeconds,
+  label = "Stats de hoy",
 }: {
+  label?: string;
   stats: ClassicDailyStats;
   won: boolean;
   userSeconds: number | null;
@@ -27,7 +29,7 @@ export default function ClassicTodayStats({
 
   return (
     <div className="mt-6">
-      <p className="text-xs font-black uppercase tracking-wide text-black/60 mb-3">Stats de hoy</p>
+      <p className="text-xs font-black uppercase tracking-wide text-black/60 mb-3">{label}</p>
       <div className="flex gap-4">
         <div className="flex-1 border-3 border-black bg-white p-3 text-center">
           <div className="text-xs font-black uppercase tracking-wide text-black/60 mb-1">
